@@ -31,6 +31,14 @@ std::uint32_t ping_locality()
 }
 HPX_PLAIN_ACTION(ping_locality, ping_locality_action)
 
+// Pings another locality from the locality this action runs on.
+std::uint32_t ping_from_locality(hpx::id_type const& target)
+{
+    constexpr ping_locality_action act;
+    return act(target);
+}
+HPX_PLAIN_ACTION(ping_from_locality, ping_from_locality_action)
+
 bool worker_is_running()
 {
     return hpx::is_running();

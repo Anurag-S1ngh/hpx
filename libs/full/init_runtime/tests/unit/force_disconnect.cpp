@@ -160,6 +160,15 @@ std::uint32_t ping_locality()
 }
 HPX_PLAIN_ACTION(ping_locality, ping_locality_action)
 
+// Pings another locality from the locality this action runs on. This checks a
+// connection made by an already running worker, not by the console.
+std::uint32_t ping_from_locality(hpx::id_type const& target)
+{
+    constexpr ping_locality_action act;
+    return act(target);
+}
+HPX_PLAIN_ACTION(ping_from_locality, ping_from_locality_action)
+
 // The launch latch is released before the worker finishes runtime startup.
 // Wait for the running state before testing its disconnection.
 bool worker_is_running()
@@ -581,6 +590,54 @@ void test_disconnect_from_worker(
     HPX_TEST_EQ(ping(caller), hpx::naming::get_locality_id_from_id(caller));
 }
 
+// A locality that joins after another locality was force-disconnected must
+// still be reachable from the localities that were already running.
+void test_newcomer_after_force_disconnect(fs::path const& exe)
+{
+    auto [removed_worker, removed_id] = launch_worker(exe, 10);
+    auto [control_worker, control_id] = launch_worker(exe, 11);
+    if (!removed_id || !control_id)
+    {
+        return;
+    }
+
+    hpx::error_code ec(hpx::throwmode::lightweight);
+    HPX_TEST_EQ(hpx::force_disconnect(removed_id, ec), 0);
+    HPX_TEST(!ec);
+    int const removed_exit = removed_worker.wait_for_exit(hpx::launch::sync);
+    HPX_TEST_EQ(removed_exit, 0);
+
+    auto [new_worker, new_id] = launch_worker(exe, 12);
+    if (!new_id)
+    {
+        return;
+    }
+
+    constexpr std::chrono::seconds timeout(10);
+    std::uint32_t const expected = hpx::naming::get_locality_id_from_id(new_id);
+
+    constexpr ping_locality_action ping;
+    hpx::future<std::uint32_t> console_ping = hpx::async(ping, new_id);
+    HPX_TEST(console_ping.wait_for(timeout) == hpx::future_status::ready);
+    HPX_TEST_EQ(console_ping.get(), expected);
+
+    constexpr ping_from_locality_action ping_from;
+    hpx::future<std::uint32_t> worker_ping =
+        hpx::async(ping_from, control_id, new_id);
+    HPX_TEST(worker_ping.wait_for(timeout) == hpx::future_status::ready);
+    HPX_TEST_EQ(worker_ping.get(), expected);
+
+    HPX_TEST_EQ(hpx::force_disconnect(new_id, ec), 0);
+    HPX_TEST(!ec);
+    int const new_exit = new_worker.wait_for_exit(hpx::launch::sync);
+    HPX_TEST_EQ(new_exit, 0);
+
+    HPX_TEST_EQ(hpx::force_disconnect(control_id, ec), 0);
+    HPX_TEST(!ec);
+    int const control_exit = control_worker.wait_for_exit(hpx::launch::sync);
+    HPX_TEST_EQ(control_exit, 0);
+}
+
 // How long a parcel addressed to a killed locality may take to report its
 // error through the parcel layer.
 constexpr std::chrono::seconds parcel_error_timeout(5);
@@ -863,6 +920,10 @@ int hpx_main(hpx::program_options::variables_map& vm)
         auto [w7, id7] = launch_worker(exe, 7);
         test_disconnect_unreachable_locality(w7, id7);
     }
+
+    std::cout
+        << "Reaching a newcomer after force-disconnecting another locality.\n";
+    test_newcomer_after_force_disconnect(exe);
 
     finalize_time = std::chrono::steady_clock::now();
     return hpx::finalize();
