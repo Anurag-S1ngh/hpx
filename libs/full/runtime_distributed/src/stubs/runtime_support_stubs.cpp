@@ -107,8 +107,8 @@ namespace hpx::components::stubs {
             value.get_id().get_gid(), id_type::management_type::unmanaged);
 
 #if defined(HPX_HAVE_NETWORKING)
-        auto callback = [shared_state = traits::detail::get_shared_state(f)](
-                            std::error_code const& ec,
+        auto shared_state = traits::detail::get_shared_state(f);
+        auto callback = [shared_state](std::error_code const& ec,
                             parcelset::parcel const& p) mutable {
             if (ec)
             {
@@ -118,6 +118,14 @@ namespace hpx::components::stubs {
                 std::exception_ptr const exception = hpx::detail::get_exception(
                     hpx::exception(ec), "runtime_support::shutdown_async",
                     __FILE__, __LINE__, parcelset::dump_parcel(p));
+#if defined(HPX_HAVE_FORCE_DISCONNECT)
+                // The target may have been removed already, completing the
+                // call with locality_was_disconnected. Ignore the late error.
+                if (!shared_state->claim_completion())
+                {
+                    return;
+                }
+#endif
                 try
                 {
                     shared_state->set_exception(exception);
@@ -134,8 +142,28 @@ namespace hpx::components::stubs {
             }
         };
 
-        hpx::post_cb<action_type>(targetid, HPX_MOVE(callback), timeout,
-            HPX_MOVE(gid), force_disconnect, notify_timeout);
+#if defined(HPX_HAVE_FORCE_DISCONNECT)
+        if (std::uint32_t const target_locality =
+                naming::get_locality_id_from_id(targetid);
+            target_locality != agas::get_locality_id())
+        {
+            shared_state->track(target_locality);
+        }
+#endif
+        try
+        {
+            hpx::post_cb<action_type>(targetid, HPX_MOVE(callback), timeout,
+                HPX_MOVE(gid), force_disconnect, notify_timeout);
+        }
+        catch (...)
+        {
+#if defined(HPX_HAVE_FORCE_DISCONNECT)
+            if (shared_state->claim_completion())
+#endif
+            {
+                shared_state->set_exception(std::current_exception());
+            }
+        }
 #else
         hpx::post<action_type>(
             targetid, timeout, HPX_MOVE(gid), force_disconnect, notify_timeout);
